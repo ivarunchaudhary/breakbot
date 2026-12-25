@@ -167,7 +167,7 @@ test("safe fetch: the socket only gets checked addresses", async () => {
 });
 
 test("redaction: no text value or comment reaches the report or the AI", () => {
-  const S = Array.from({ length: 13 }, (_, i) => `hunter${i}pass`);
+  const S = Array.from({ length: 14 }, (_, i) => `hunter${i}pass`);
   const text = `import { query } from "./_generated/server";
 export const f = query({ args: { token: v.string(), room: v.id("rooms") }, handler: async (ctx, a) => {
   "${S[0]}"; // ${S[1]}
@@ -177,10 +177,10 @@ export const f = query({ args: { token: v.string(), room: v.id("rooms") }, handl
   if ("${S[5]}" === a.token || a.token !== \`${S[6]}\`) return null;
   await fetch("https://me:${S[7]}@api.openai.com/v1/${S[8]}", { headers: { "x-api-key": "${S[9]}" } });
   await fetch(\`https://hooks.dev/${S[10]}/\${a.room}\`);
-  ctx.db.query("${groq}");
+  ctx.db.query("${groq}"); headers.get("${S[13]}"); const m = { "a1b2c3d4e5f6a7b8c9d0": 1 }; ctx.db.query("a9b8c7d6e5f4a3b2c1d0");
   return ctx.db.query("messages").withIndex("by_room", (q) => q.eq("room", a.room)).filter((q) => q.eq("${S[11]}", q.field("code")) && /${S[12]}/.test(a.token)).collect(); } });`;
   const [{ source }] = findSuspects([{ path: "convex/a.ts", text }]).suspects;
-  for (const x of [...S, groq]) assert.ok(!source.includes(x), x);
+  for (const x of [...S, groq, "a1b2c3d4e5f6a7b8c9d0", "a9b8c7d6e5f4a3b2c1d0"]) assert.ok(!source.includes(x), x);
   for (const x of ['v.id("rooms")', '.query("messages").withIndex("by_room"', 'q.eq("room", a.room)', '"x-api-key": "(hidden)"', "https://api.openai.com/", "process.env.KEY ??"]) {
     assert.ok(source.includes(x), x);
   }

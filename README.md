@@ -6,7 +6,7 @@ BreakBot is a security checker for apps built with AI tools like Claude Code, Cu
 
 Built for [Build Break](https://buildbreak.sh/) with Convex, WorkOS, Firecrawl, Daytona and Mastra.
 
-> **Status:** works locally. A hosted version is on the way.
+**Try it:** https://breakbot-delta.vercel.app
 
 ## Why
 
@@ -137,7 +137,7 @@ tests/            tests for the checks
 ## Not done yet
 
 - Private GitHub repos
-- A hosted version and a demo scan you can open without signing in
+- A demo scan you can open without signing in
 - Checks for one user reaching another user's data, and for prompt injection
 - One-click fixes
 

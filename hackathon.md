@@ -3,17 +3,17 @@
 - **Project:** BreakBot
 - **Event:** Build Break
 - **What it does:** Scans public GitHub repos and websites you own for leaked keys, exposed files, weak headers, unprotected Convex functions and vulnerable packages, and explains how to fix each one.
-- **Live app:** not deployed
+- **Live app:** https://breakbot-delta.vercel.app
 - **Repo:** https://github.com/ivarunchaudhary/breakbot
-- **Frontend:** not deployed
-- **Convex deployment:** not deployed
+- **Frontend:** Vercel
+- **Convex deployment:** https://vivid-boar-284.convex.cloud
 - **Components:** none
 - **Partner stack:** convex, workos, firecrawl, daytona, mastra
 - **Convex features:** schema, indexes, queries, mutations, actions, scheduled functions, realtime queries
 - **Auth:** WorkOS
 - **AI models:** google/gemini-3.5-flash-lite, groq/openai/gpt-oss-120b, openrouter/openrouter/free
 - **Started:** 2026-12-16T17:16:27Z
-- **Last updated:** 2026-12-25T17:20:00Z
+- **Last updated:** 2026-12-25T17:46:46Z
 
 ## Partner evidence
 
@@ -38,3 +38,4 @@ Added a deliberately vulnerable demo app with fake data and tests for every chec
 Made it usable without a terminal: one box takes a GitHub or website link, public repos scan with no setup, and
 the ownership file is pre-filled on GitHub (`components/ProveOwnership.tsx`, `convex/sites.ts`, `convex/lib/url.ts`).
 Repo scans now also find committed keys and `.env` files (`convex/lib/checks/repoFiles.ts`).
+Deployed the app to Vercel and the backend to a production Convex deployment.

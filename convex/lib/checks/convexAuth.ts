@@ -45,8 +45,21 @@ function calledNames(node: Node): Set<string> {
 }
 
 // Calls whose first argument is a table, index or field name. The review needs those.
-const NAME_ARG = new Set(["query", "withIndex", "withSearchIndex", "insert", "get", "patch", "replace", "delete", "normalizeId", "id", "field", "search"]);
+const DB_ARG = new Set(["query", "insert", "get", "patch", "replace", "delete", "normalizeId"]); // only on ctx.db
+const NAME_ARG = new Set(["withIndex", "withSearchIndex", "field", "search"]);
 const FIELD_ARG = new Set(["eq", "neq", "gt", "gte", "lt", "lte"]);
+
+/** Short and not random-looking, like "by_channel" or "x-api-key". */
+function isPlainName(node: Node | undefined): boolean {
+  if (node?.type !== "StringLiteral" || !/^[A-Za-z_][\w.:-]{0,40}$/.test(node.value)) return false;
+  return !(node.value.length >= 16 && /\d/.test(node.value));
+}
+
+/** True for `db` and `ctx.db`. */
+function isDb(node: Node): boolean {
+  if (node.type === "MemberExpression") return node.property.type === "Identifier" && node.property.name === "db";
+  return node.type === "Identifier" && node.name === "db";
+}
 
 /**
  * Function source for the AI checker and the report. Any text value could be a credential, so all of
@@ -69,10 +82,15 @@ function redactSource(text: string, root: Node, comments: { start?: number | nul
       const name = n.callee.property.name;
       const [first, second] = n.arguments;
       // q.eq("field", value) names a field, but q.eq("value", q.field("x")) does not.
-      const named = NAME_ARG.has(name) || (FIELD_ARG.has(name) && second?.type !== "CallExpression");
-      if (named && first?.type === "StringLiteral" && /^[A-Za-z_][\w.:-]{0,63}$/.test(first.value)) keep.add(first);
+      const target = n.callee.object;
+      const named =
+        NAME_ARG.has(name) ||
+        (DB_ARG.has(name) && isDb(target)) ||
+        (name === "id" && target.type === "Identifier" && target.name === "v") ||
+        (FIELD_ARG.has(name) && second !== undefined && second.type !== "CallExpression");
+      if (named && isPlainName(first)) keep.add(first);
     }
-    if (n.type === "ObjectProperty" && !n.computed) keep.add(n.key);
+    if (n.type === "ObjectProperty" && !n.computed && isPlainName(n.key)) keep.add(n.key);
     if ((n.type === "StringLiteral" || n.type === "DirectiveLiteral") && !keep.has(n) && n.value !== "") {
       edits.push({ start: n.start!, end: n.end!, with: JSON.stringify(hide(n.value)) });
     }
