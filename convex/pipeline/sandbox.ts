@@ -36,6 +36,43 @@ fs.writeFileSync("/home/daytona/collected.json", JSON.stringify({ files, total, 
 `;
 
 const MAX_PROJECTS = 3;
+
+// Runs inside the sandbox. npm must never run inside the clone: a repo's own .npmrc can name a
+// program for npm to start (git=./x.sh) even with --ignore-scripts. So only a cleaned package.json
+// and the lockfile are copied to an empty folder. argv: project folder, output folder.
+export const STAGE = String.raw`
+const fs = require("fs"), path = require("path");
+const [from, to] = process.argv.slice(2);
+const read = (name) => {
+  const p = path.join(from, name);
+  if (!fs.existsSync(p)) return null;
+  if (!fs.lstatSync(p).isFile()) throw new Error(name + " is not a regular file");
+  return JSON.parse(fs.readFileSync(p, "utf8"));
+};
+let skipped = 0;
+// Keep registry versions, tags and npm: aliases. Drop git, http, file and workspace links.
+const clean = (deps) => {
+  const out = {};
+  for (const [name, spec] of Object.entries(deps && typeof deps === "object" ? deps : {})) {
+    if (spec && typeof spec === "object") out[name] = clean(spec);
+    else if (typeof spec === "string" && (/^(npm:|\$)/.test(spec) || !/[:\/\\]/.test(spec))) out[name] = spec;
+    else skipped++;
+  }
+  return out;
+};
+const pkg = read("package.json") || {}, lock = read("package-lock.json");
+const safe = { name: "audit", version: "0.0.0", private: true };
+for (const k of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides"]) {
+  if (pkg[k]) safe[k] = clean(pkg[k]);
+}
+fs.mkdirSync(to, { recursive: true });
+fs.writeFileSync(path.join(to, "package.json"), JSON.stringify(safe));
+if (lock) fs.writeFileSync(path.join(to, "package-lock.json"), JSON.stringify(lock));
+// With a lockfile every package is audited from the lockfile, so nothing is lost.
+process.stdout.write(String(lock ? 0 : skipped));
+`;
+export const NPM_FLAGS =
+  "--package-lock-only --ignore-scripts --git=/bin/false --userconfig=/dev/null --registry=https://registry.npmjs.org/";
 const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type RepoResult = { dependencies: NewFinding[]; auditErrors: string[]; audited: number; convex: ConvexScan; committed: NewFinding[]; files: number; total: number };
@@ -43,7 +80,7 @@ export type RepoResult = { dependencies: NewFinding[]; auditErrors: string[]; au
 export async function scanRepo(repoUrl: string, log: (m: string) => Promise<unknown>): Promise<RepoResult> {
   const daytona = new Daytona();
   const sandbox = await daytona.v0.create(
-    // The repo is untrusted: nothing from it is executed, and no BreakBot key is passed in.
+    // The repo is untrusted: nothing from it is executed (see STAGE), and no BreakBot key is passed in.
     // Daytona restricts outbound network by account tier and rejects domainAllowList on lower
     // tiers. Set it here (GitHub and the npm registry) if the account is upgraded.
     { ephemeral: true, autoStopInterval: 10 },
@@ -65,21 +102,31 @@ export async function scanRepo(repoUrl: string, log: (m: string) => Promise<unkn
     const auditErrors: string[] = [];
     let audited = 0;
     const dirs = (locks.length ? locks : manifests).slice(0, MAX_PROJECTS);
-    for (const dir of dirs) {
+    if (dirs.length) await sandbox.fs.uploadFile(Buffer.from(STAGE), "/home/daytona/stage.cjs");
+    for (const [n, dir] of dirs.entries()) {
       const label = dir || ".";
-      const flags = "--package-lock-only --ignore-scripts --registry=https://registry.npmjs.org/";
-      const lock = locks.length ? "" : `npm install ${flags} >/dev/null 2>&1; `;
+      const work = `/home/daytona/audit-${n}`;
       try {
+        const staged = await sandbox.process.executeCommand(
+          `node /home/daytona/stage.cjs ${quote(`/home/daytona/repo/${label}`)} ${work}`,
+          "/home/daytona",
+          undefined,
+          30,
+        );
+        if (staged.exitCode !== 0) throw new Error("package.json could not be read");
+        const lock = locks.length ? "" : `npm install ${NPM_FLAGS} >/dev/null 2>&1; `;
         // npm audit exits non-zero when it finds something, so the exit code is not an error signal.
         await sandbox.process.executeCommand(
-          `${lock}npm audit --json ${flags} > /home/daytona/audit.json 2>/dev/null; true`,
-          `/home/daytona/repo${dir && dir !== "." ? `/${dir}` : ""}`,
+          `${lock}npm audit --json ${NPM_FLAGS} > ${work}.json 2>/dev/null; true`,
+          work,
           undefined,
           120,
         );
-        const json = (await sandbox.fs.downloadFile("/home/daytona/audit.json")).toString("utf8");
+        const json = (await sandbox.fs.downloadFile(`${work}.json`)).toString("utf8");
         dependencies.push(...parseAudit(json, quote(label)));
         audited++;
+        const skipped = Number(staged.result.trim());
+        if (skipped > 0) auditErrors.push(`${label}: ${skipped} not from the npm registry`);
       } catch (e) {
         auditErrors.push(`${label}: ${(e as Error).message.slice(0, 120)}`);
       }

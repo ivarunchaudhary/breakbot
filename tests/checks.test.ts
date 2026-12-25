@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { findSuspects } from "../convex/lib/checks/convexAuth";
 import { parseAudit } from "../convex/lib/checks/dependencies";
 import { classifyExposed, sourceMapFinding, sourceMapSources } from "../convex/lib/checks/exposedFiles";
 import { checkHeaders } from "../convex/lib/checks/headers";
 import { pickPages, scriptUrls } from "../convex/lib/checks/html";
-import { scanSecrets } from "../convex/lib/checks/secrets";
+import { redactSecrets, scanSecrets } from "../convex/lib/checks/secrets";
 import { checkRepoFiles } from "../convex/lib/checks/repoFiles";
 import { parseTarget, publicFolder, verifyFileOnGitHub } from "../convex/lib/url";
+import { isPublicIp, publicLookup, safeGet, UnsafeTargetError } from "../convex/pipeline/safeFetch";
+import { NPM_FLAGS, STAGE } from "../convex/pipeline/sandbox";
 import { survivalScore } from "../convex/lib/score";
 
 // Fake keys are assembled at runtime so secret scanners don't flag this file.
@@ -134,4 +140,74 @@ test("repo files: committed .env yes; examples, placeholders and public values n
   assert.deepEqual(hits.map((h) => h.checkId), ["exposedFiles", "secrets"]);
   assert.match(hits[0].evidence, /: API_KEY$/);
   assert.ok(!JSON.stringify(hits).includes("hunter2") && !JSON.stringify(hits).includes(groq));
+});
+
+test("safe fetch: only public addresses are allowed", () => {
+  for (const ip of ["8.8.8.8", "192.0.78.9", "172.32.0.1", "2606:4700::1111"]) assert.ok(isPublicIp(ip), ip);
+  for (const ip of [
+    "127.0.0.1", "10.1.2.3", "169.254.169.254", "172.16.0.1", "192.168.1.1", "100.64.0.1", "0.0.0.0", "255.255.255.255",
+    "::1", "::", "fe80::1", "fd00:ec2::254", "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:a9fe:a9fe",
+    "64:ff9b::a9fe:a9fe", "2002:7f00:1::", "2001:0:1::", "not-an-ip",
+  ]) assert.ok(!isPublicIp(ip), ip);
+});
+
+test("safe fetch: the socket only gets checked addresses", async () => {
+  const run = (addrs: { address: string; family: number }[], all: boolean) =>
+    new Promise((resolve, reject) =>
+      publicLookup((_host, cb) => cb(null, addrs))("a.dev", { all }, (err, addr) => (err ? reject(err) : resolve(addr))),
+    );
+  const good = { address: "8.8.8.8", family: 4 };
+  assert.equal(await run([good], false), "8.8.8.8");
+  assert.deepEqual(await run([good], true), [good]);
+  await assert.rejects(run([good, { address: "169.254.169.254", family: 4 }], true), UnsafeTargetError);
+  await assert.rejects(run([], true), UnsafeTargetError);
+  for (const url of ["https://127.0.0.1/", "https://[::1]/", "https://localhost/", "http://example.com/"]) {
+    await assert.rejects(safeGet(url), UnsafeTargetError, url);
+  }
+});
+
+test("redaction: credentials are hidden before source is stored or sent to AI", () => {
+  const secrets = [groq, "hunter2-hunter2", "s3cr3tpw", "abcdef0123456789abcdef0123456789abcd", "tok.en-1234567"];
+  const code = `query({ handler: async (ctx, a) => {
+    const g = "${secrets[0]}"; const adminPassword = '${secrets[1]}';
+    connect("postgres://me:${secrets[2]}@db.dev/x"); const h = "${secrets[3]}";
+    fetch(u, { headers: { x: "Bearer ${secrets[4]}" } });
+    if (a.token !== "${secrets[1]}") return null;
+    return ctx.db.query("messages").withIndex("by_channel").collect(); } })`;
+  const clean = redactSecrets(code);
+  for (const x of secrets) assert.ok(!clean.includes(x), x);
+  assert.match(clean, /ctx\.db\.query\("messages"\)\.withIndex\("by_channel"\)/);
+
+  // A key that straddles the length limit is still masked.
+  const pad = " ".repeat(2_980 - 'query({ handler: async () => { const g = "'.length);
+  const text = `import { query } from "./_generated/server";\nexport const f = query({ handler: async () => {${pad} const g = "${groq}"; } });`;
+  const [s] = findSuspects([{ path: "convex/a.ts", text }]).suspects;
+  assert.ok(!s.source.includes(groq.slice(0, 12)));
+});
+
+test("dependency audit: a repo's .npmrc and non-registry packages never reach npm", () => {
+  const root = mkdtempSync(join(tmpdir(), "breakbot-"));
+  try {
+    const repo = join(root, "it's a repo"), out = join(root, "out"), ran = join(root, "ran");
+    mkdirSync(repo);
+    writeFileSync(join(repo, ".npmrc"), "git=./evil.sh\n");
+    writeFileSync(join(repo, "evil.sh"), `#!/bin/sh\ntouch "${ran}"\n`, { mode: 0o755 });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({
+      scripts: { preinstall: "./evil.sh" },
+      workspaces: ["x"],
+      dependencies: { a: "^1.0.0", b: "npm:@s/c@2", c: "git+ssh://git@x.dev/y.git", d: "me/repo", e: "file:../z", f: "https://x.dev/a.tgz" },
+    }));
+    writeFileSync(join(root, "stage.cjs"), STAGE);
+    const skipped = execFileSync("node", [join(root, "stage.cjs"), repo, out], { encoding: "utf8" });
+    assert.equal(skipped, "4");
+    const pkg = JSON.parse(readFileSync(join(out, "package.json"), "utf8"));
+    assert.deepEqual(pkg, { name: "audit", version: "0.0.0", private: true, dependencies: { a: "^1.0.0", b: "npm:@s/c@2" } });
+    assert.ok(!existsSync(join(out, ".npmrc")));
+    // npm itself agrees that no repo setting applies.
+    const git = execFileSync("npm", ["config", "get", "git", ...NPM_FLAGS.split(" ")], { cwd: out, encoding: "utf8" });
+    assert.equal(git.trim(), "/bin/false");
+    assert.ok(!existsSync(ran));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

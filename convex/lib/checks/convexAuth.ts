@@ -1,5 +1,6 @@
 import { parse } from "@babel/parser";
 import type { File as BabelFile, Node } from "@babel/types";
+import { redactSecrets } from "./secrets";
 
 export type SourceFile = { path: string; text: string }; // path relative to the repo root
 export type Suspect = { id: string; kind: "query" | "mutation" | "action"; path: string; line: number; source: string };
@@ -110,7 +111,8 @@ export function findSuspects(files: SourceFile[]): ConvexScan {
         kind,
         path: file.path,
         line: init.loc?.start.line ?? 1,
-        source: file.text.slice(init.start!, init.end!).slice(0, MAX_SOURCE),
+        // Source goes to an AI model and into the report. Redact first, so a key cut in half is still caught.
+        source: redactSecrets(file.text.slice(init.start!, init.end!)).slice(0, MAX_SOURCE),
       });
     };
     for (const n of ast.program.body) {
