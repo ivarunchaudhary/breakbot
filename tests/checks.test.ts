@@ -9,7 +9,7 @@ import { parseAudit } from "../convex/lib/checks/dependencies";
 import { classifyExposed, sourceMapFinding, sourceMapSources } from "../convex/lib/checks/exposedFiles";
 import { checkHeaders } from "../convex/lib/checks/headers";
 import { pickPages, scriptUrls } from "../convex/lib/checks/html";
-import { redactSecrets, scanSecrets } from "../convex/lib/checks/secrets";
+import { scanSecrets } from "../convex/lib/checks/secrets";
 import { checkRepoFiles } from "../convex/lib/checks/repoFiles";
 import { parseTarget, publicFolder, verifyFileOnGitHub } from "../convex/lib/url";
 import { isPublicIp, publicLookup, safeGet, UnsafeTargetError } from "../convex/pipeline/safeFetch";
@@ -166,23 +166,34 @@ test("safe fetch: the socket only gets checked addresses", async () => {
   }
 });
 
-test("redaction: credentials are hidden before source is stored or sent to AI", () => {
-  const secrets = [groq, "hunter2-hunter2", "s3cr3tpw", "abcdef0123456789abcdef0123456789abcd", "tok.en-1234567"];
-  const code = `query({ handler: async (ctx, a) => {
-    const g = "${secrets[0]}"; const adminPassword = '${secrets[1]}';
-    connect("postgres://me:${secrets[2]}@db.dev/x"); const h = "${secrets[3]}";
-    fetch(u, { headers: { x: "Bearer ${secrets[4]}" } });
-    if (a.token !== "${secrets[1]}") return null;
-    return ctx.db.query("messages").withIndex("by_channel").collect(); } })`;
-  const clean = redactSecrets(code);
-  for (const x of secrets) assert.ok(!clean.includes(x), x);
-  assert.match(clean, /ctx\.db\.query\("messages"\)\.withIndex\("by_channel"\)/);
+test("redaction: no text value or comment reaches the report or the AI", () => {
+  const S = Array.from({ length: 13 }, (_, i) => `hunter${i}pass`);
+  const text = `import { query } from "./_generated/server";
+export const f = query({ args: { token: v.string(), room: v.id("rooms") }, handler: async (ctx, a) => {
+  "${S[0]}"; // ${S[1]}
+  /* ${S[2]} */
+  const apiKey = process.env.KEY ?? "${S[3]}";
+  const password: string = a.x || '${S[4]}';
+  if ("${S[5]}" === a.token || a.token !== \`${S[6]}\`) return null;
+  await fetch("https://me:${S[7]}@api.openai.com/v1/${S[8]}", { headers: { "x-api-key": "${S[9]}" } });
+  await fetch(\`https://hooks.dev/${S[10]}/\${a.room}\`);
+  ctx.db.query("${groq}");
+  return ctx.db.query("messages").withIndex("by_room", (q) => q.eq("room", a.room)).filter((q) => q.eq("${S[11]}", q.field("code")) && /${S[12]}/.test(a.token)).collect(); } });`;
+  const [{ source }] = findSuspects([{ path: "convex/a.ts", text }]).suspects;
+  for (const x of [...S, groq]) assert.ok(!source.includes(x), x);
+  for (const x of ['v.id("rooms")', '.query("messages").withIndex("by_room"', 'q.eq("room", a.room)', '"x-api-key": "(hidden)"', "https://api.openai.com/", "process.env.KEY ??"]) {
+    assert.ok(source.includes(x), x);
+  }
+});
 
-  // A key that straddles the length limit is still masked.
-  const pad = " ".repeat(2_980 - 'query({ handler: async () => { const g = "'.length);
-  const text = `import { query } from "./_generated/server";\nexport const f = query({ handler: async () => {${pad} const g = "${groq}"; } });`;
-  const [s] = findSuspects([{ path: "convex/a.ts", text }]).suspects;
-  assert.ok(!s.source.includes(groq.slice(0, 12)));
+test("redaction: stays fast and bounded on hostile input", () => {
+  const fn = (body: string) => `import { query } from "./_generated/server";\nexport const f = query({ handler: async () => { ${body} } });`;
+  const start = Date.now();
+  for (const body of [`const ${"key".repeat(60_000)} = 1;`, `const a = "${"key".repeat(60_000)}";`, `f(${'"a",'.repeat(20_000)});`]) {
+    const [s] = findSuspects([{ path: "convex/a.ts", text: fn(body) }]).suspects;
+    assert.ok(s.source.length <= 3_000);
+  }
+  assert.ok(Date.now() - start < 5_000);
 });
 
 test("dependency audit: a repo's .npmrc and non-registry packages never reach npm", () => {

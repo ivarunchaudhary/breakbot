@@ -21,7 +21,7 @@ Missed the Week 1 deadline. Now targeting Week 2 (closes Mon Dec 28, 1:29 PM IST
 - Checks for leaked keys, exposed files, source maps, headers, cookies, dependencies and unprotected Convex functions
 - `demo-target/`: vulnerable notes app on its own Convex deployment. A live scan found every bug planted on the site
 - Simpler start: paste one GitHub or website link, scan public repos with no setup, prove a site from GitHub
-- 17 tests for the check logic (`npm test`)
+- 18 tests for the check logic (`npm test`)
 **Broke:**
 - Daytona rejects `domainAllowList` on this account tier, so the repo stage was skipped
 - `gpt-oss-120b` flagged a harmless note counter as a leak in 2 of 3 runs

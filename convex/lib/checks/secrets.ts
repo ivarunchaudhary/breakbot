@@ -63,21 +63,9 @@ export function scanSecrets(text: string, source: string, seen: Set<string> = ne
   return out;
 }
 
-const HIDDEN = "(hidden)";
-
-/** Mask anything that looks like a credential in source code before it is stored or sent to an AI model. */
-export function redactSecrets(text: string): string {
+/** Mask every known key format in a piece of text. */
+export function maskKnownKeys(text: string): string {
   let out = text;
   for (const r of RULES) out = out.replace(r.re, (m) => maskSecret(m));
-  return out
-    .replace(JWT, (m) => maskSecret(m))
-    // const apiKey = "…", { password: "…" }, token !== "…"
-    .replace(
-      /([\w$]*(?:key|secret|token|passw(?:or)?d|credential|auth)[\w$]*["'`\]]?\s*(?::|[=!]=*)\s*)(["'`])(?:(?!\2)[^\\\n]|\\.){6,}\2/gi,
-      `$1$2${HIDDEN}$2`,
-    )
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g, `$1 ${HIDDEN}`)
-    .replace(/(:\/\/[^\s:/@"'`]*:)[^\s@"'`]+@/g, `$1${HIDDEN}@`)
-    // Any other long random-looking literal
-    .replace(/(["'`])(?=[^"'`]*\d)(?=[^"'`]*[A-Za-z])[A-Za-z0-9_+/=-]{32,}\1/g, `$1${HIDDEN}$1`);
+  return out.replace(JWT, (m) => maskSecret(m));
 }
