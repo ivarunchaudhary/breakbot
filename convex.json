@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/convex/schemas/convex.schema.json",
+  "node": {
+    "nodeVersion": "22",
+    "externalPackages": ["@daytona/sdk", "@mastra/core"]
+  }
+}

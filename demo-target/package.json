@@ -1,0 +1,9 @@
+{
+  "name": "breakbot-demo-target",
+  "private": true,
+  "description": "Deliberately vulnerable notes app. Fake data only. Do not copy this code.",
+  "dependencies": {
+    "convex": "^1.51.2",
+    "lodash": "4.17.15"
+  }
+}
